@@ -85,6 +85,18 @@ VITE_USE_MOCK_SERVICES=true
 
 ---
 
-## Phase 2 Readiness
+## Phase 2 Backend (`backend/`)
 
-The service layer inside `src/services/` isolates persistence (`storageService`), chat generation (`aiService`), and research synthesis (`researchService`) behind typed interfaces mirroring the future FastAPI + PostgreSQL (`pgvector`) + LangGraph backend. Swapping mock services for authenticated API calls requires minimal changes to page components.
+A modular **Python FastAPI + SQLAlchemy 2.0 + Pydantic v2** backend is now available under [`backend/`](backend/README.md):
+
+- REST endpoints under `/api/v1` mirroring `src/types/index.ts` (tasks, conversations, agents, research, memories, activities, settings, state snapshot, and reset).
+- Uses SQLite by default for zero-setup local development and supports PostgreSQL via `DATABASE_URL`.
+- Includes simulated server-side AI & research services and an automated `pytest` integration suite (`backend/tests/test_api.py`).
+
+```bash
+cd backend
+pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000
+```
+
+Interactive OpenAPI docs are served at `http://localhost:8000/docs`. See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
