@@ -99,4 +99,16 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
-Interactive OpenAPI docs are served at `http://localhost:8000/docs`. See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
+Interactive OpenAPI docs are served at `http://localhost:8000/docs`.
+
+### Connecting Frontend to the Live Backend
+
+1. Start the FastAPI server (`uvicorn app.main:app --reload --port 8000` inside `backend/`).
+2. Create a root `.env` file from `.env.example` and set:
+   ```env
+   VITE_API_BASE_URL=http://localhost:8000/api/v1
+   VITE_USE_MOCK_SERVICES=false
+   ```
+3. Restart `npm run dev`. The header badge switches to **API Live** (or **API Offline** with automatic local fallback if the server is stopped). You can also test/sync the connection anytime under **Settings → Data Source & Backend API**.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
