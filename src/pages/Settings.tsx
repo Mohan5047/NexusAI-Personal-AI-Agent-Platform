@@ -1,16 +1,20 @@
 import { useEffect, useState } from 'react';
 import {
   Bell,
+  Database,
   Moon,
+  RefreshCw,
   RotateCcw,
   Save,
   Sparkles,
   Sun,
   User,
 } from 'lucide-react';
+import { Badge } from '../components/common/Badge';
 import { Button } from '../components/common/Button';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { useNexus } from '../hooks/useNexus';
+import { SERVICE_CONFIG } from '../services';
 import type { ThemeMode } from '../types';
 import { cn } from '../utils/cn';
 
@@ -54,7 +58,17 @@ function ToggleSwitch({
 }
 
 export function Settings() {
-  const { state, agents, updateSettings, setTheme, resetAllMockData, pushToast } = useNexus();
+  const {
+    state,
+    agents,
+    backendStatus,
+    backendInfo,
+    retryBackendConnection,
+    updateSettings,
+    setTheme,
+    resetAllMockData,
+    pushToast,
+  } = useNexus();
   const { profile, notifications, aiPreferences, theme } = state.settings;
 
   const [name, setName] = useState(profile.name);
@@ -420,6 +434,66 @@ export function Settings() {
               }))
             }
           />
+        </div>
+      </section>
+
+      {/* Backend Connection Status */}
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              <Database className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Data Source & Backend API
+                </h3>
+                <Badge
+                  variant={
+                    backendStatus === 'connected'
+                      ? 'success'
+                      : backendStatus === 'offline'
+                        ? 'danger'
+                        : backendStatus === 'connecting'
+                          ? 'warning'
+                          : 'indigo'
+                  }
+                >
+                  {backendStatus === 'connected'
+                    ? 'Connected (FastAPI)'
+                    : backendStatus === 'offline'
+                      ? 'Offline (Local Fallback)'
+                      : backendStatus === 'connecting'
+                        ? 'Connecting…'
+                        : 'Local Mock Mode'}
+                </Badge>
+              </div>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Endpoint:{' '}
+                <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] dark:bg-slate-800">
+                  {SERVICE_CONFIG.apiBaseUrl}
+                </code>
+                {backendInfo && (
+                  <span className="ml-2">
+                    • v{backendInfo.version} • DB: {backendInfo.database} • LLM:{' '}
+                    {backendInfo.llmMode}
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void retryBackendConnection()}
+            disabled={backendStatus === 'connecting'}
+          >
+            <RefreshCw
+              className={cn('h-3.5 w-3.5', backendStatus === 'connecting' && 'animate-spin')}
+            />
+            {backendStatus === 'connected' ? 'Sync Now' : 'Test Connection'}
+          </Button>
         </div>
       </section>
 

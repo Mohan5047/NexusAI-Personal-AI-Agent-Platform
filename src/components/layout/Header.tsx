@@ -1,4 +1,4 @@
-import { FlaskConical, Menu, Moon, Search, Sun } from 'lucide-react';
+import { FlaskConical, Loader2, Menu, Moon, Search, Sun, Wifi, WifiOff } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { useNexus } from '../../hooks/useNexus';
 
@@ -43,7 +43,7 @@ interface HeaderProps {
 
 export function Header({ onOpenMobileMenu }: HeaderProps) {
   const { pathname } = useLocation();
-  const { state, toggleTheme, setCommandSearchOpen } = useNexus();
+  const { state, backendStatus, toggleTheme, setCommandSearchOpen } = useNexus();
   const meta = ROUTE_META[pathname] ?? { title: 'NexusAI', subtitle: 'Personal AI Agent Platform' };
   const isDark = state.settings.theme === 'dark';
 
@@ -69,13 +69,39 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
-        <span
-          className="hidden items-center gap-1.5 rounded-full border border-indigo-200/70 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 md:inline-flex dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300"
-          title="Phase 1 uses local mock data and simulated AI responses"
-        >
-          <FlaskConical className="h-3 w-3" />
-          Demo Mode
-        </span>
+        {backendStatus === 'connected' ? (
+          <span
+            className="hidden items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700 md:inline-flex dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+            title="Connected to live FastAPI backend"
+          >
+            <Wifi className="h-3 w-3" />
+            API Live
+          </span>
+        ) : backendStatus === 'connecting' ? (
+          <span
+            className="hidden items-center gap-1.5 rounded-full border border-amber-200/80 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-700 md:inline-flex dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+            title="Connecting to FastAPI backend"
+          >
+            <Loader2 className="h-3 w-3 animate-spin" />
+            Connecting…
+          </span>
+        ) : backendStatus === 'offline' ? (
+          <span
+            className="hidden items-center gap-1.5 rounded-full border border-rose-200/80 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 md:inline-flex dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+            title="FastAPI backend unreachable; using local fallback data"
+          >
+            <WifiOff className="h-3 w-3" />
+            API Offline
+          </span>
+        ) : (
+          <span
+            className="hidden items-center gap-1.5 rounded-full border border-indigo-200/70 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 md:inline-flex dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300"
+            title="Phase 1 uses local mock data and simulated AI responses"
+          >
+            <FlaskConical className="h-3 w-3" />
+            Demo Mode
+          </span>
+        )}
 
         <button
           type="button"
