@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   History,
   MessageSquarePlus,
+  Pencil,
   Send,
   Sparkles,
   Trash2,
@@ -31,6 +33,7 @@ export function Assistant() {
     isGeneratingReply,
     createConversation,
     selectConversation,
+    renameConversation,
     deleteConversation,
     clearConversationMessages,
     sendMessage,
@@ -40,6 +43,8 @@ export function Assistant() {
   const [input, setInput] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const [selectedAgentId, setSelectedAgentId] = useState(
     state.settings.aiPreferences.defaultAgentId
   );
@@ -135,34 +140,78 @@ export function Assistant() {
           ) : (
             state.conversations.map((conv) => {
               const isActive = conv.id === activeConversation?.id;
+              const isRenaming = renamingId === conv.id;
               return (
                 <div
                   key={conv.id}
                   className={cn(
-                    'group flex items-center gap-2 rounded-xl px-3 py-2.5 transition-colors',
+                    'group flex items-center gap-1.5 rounded-xl px-3 py-2.5 transition-colors',
                     isActive
                       ? 'bg-indigo-50 text-indigo-800 dark:bg-indigo-500/15 dark:text-indigo-200'
                       : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70'
                   )}
                 >
-                  <button
-                    type="button"
-                    onClick={() => selectConversation(conv.id)}
-                    className="min-w-0 flex-1 text-left cursor-pointer"
-                  >
-                    <p className="truncate text-xs font-semibold">{conv.title}</p>
-                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      {conv.messages.length} msgs • {formatRelativeTime(conv.updatedAt)}
-                    </p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => deleteConversation(conv.id)}
-                    aria-label={`Delete conversation ${conv.title}`}
-                    className="rounded-md p-1 text-slate-400 opacity-0 transition-opacity hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  {isRenaming ? (
+                    <form
+                      className="flex min-w-0 flex-1 items-center gap-1"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const next = renameDraft.trim();
+                        if (next) void renameConversation(conv.id, next);
+                        setRenamingId(null);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') setRenamingId(null);
+                        }}
+                        className="min-w-0 flex-1 rounded-md border border-indigo-300 bg-white px-2 py-1 text-xs text-slate-900 focus:outline-none dark:border-indigo-500 dark:bg-slate-800 dark:text-slate-100"
+                      />
+                      <button
+                        type="submit"
+                        aria-label="Save title"
+                        className="rounded-md p-1 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 cursor-pointer"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => selectConversation(conv.id)}
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <p className="truncate text-xs font-semibold">{conv.title}</p>
+                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          {conv.messages.length} msgs • {formatRelativeTime(conv.updatedAt)}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenamingId(conv.id);
+                          setRenameDraft(conv.title);
+                        }}
+                        aria-label={`Rename conversation ${conv.title}`}
+                        className="rounded-md p-1 text-slate-400 opacity-0 transition-opacity hover:bg-slate-200/70 hover:text-indigo-600 group-hover:opacity-100 dark:hover:bg-slate-700 cursor-pointer"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteConversation(conv.id)}
+                        aria-label={`Delete conversation ${conv.title}`}
+                        className="rounded-md p-1 text-slate-400 opacity-0 transition-opacity hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
                 </div>
               );
             })

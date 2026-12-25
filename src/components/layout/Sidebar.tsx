@@ -4,6 +4,7 @@ import {
   Brain,
   CheckSquare,
   LayoutDashboard,
+  LogOut,
   MessageSquareText,
   PanelLeftClose,
   PanelLeftOpen,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
+import { useAuth } from '../../hooks/useAuth';
 import { useNexus } from '../../hooks/useNexus';
 import { cn } from '../../utils/cn';
 
@@ -81,6 +83,7 @@ function SidebarContent({
 }) {
   const navigate = useNavigate();
   const { state, createConversation, setCommandSearchOpen } = useNexus();
+  const { logout } = useAuth();
   const { profile } = state.settings;
   const effectiveCollapsed = isMobile ? false : collapsed;
 
@@ -224,7 +227,7 @@ function SidebarContent({
       {/* Bottom user profile */}
       <div
         className={cn(
-          'shrink-0 border-t border-slate-200/80 p-3 dark:border-slate-800',
+          'shrink-0 space-y-1.5 border-t border-slate-200/80 p-3 dark:border-slate-800',
           effectiveCollapsed && 'px-2'
         )}
       >
@@ -241,7 +244,7 @@ function SidebarContent({
           )}
         >
           <div className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-semibold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
-            {profile.initials || 'NK'}
+            {profile.initials || 'NU'}
           </div>
           {!effectiveCollapsed && (
             <div className="min-w-0 flex-1 leading-tight">
@@ -253,6 +256,23 @@ function SidebarContent({
               </p>
             </div>
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            void logout().then(() => navigate('/login', { replace: true }));
+            onCloseMobile?.();
+          }}
+          title="Sign out"
+          aria-label="Sign out"
+          className={cn(
+            'flex h-9 w-full items-center rounded-xl text-xs font-medium text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-500/10 dark:hover:text-rose-400 cursor-pointer',
+            effectiveCollapsed ? 'justify-center px-0' : 'gap-2 px-2.5'
+          )}
+        >
+          <LogOut className="h-4 w-4 shrink-0" />
+          {!effectiveCollapsed && <span>Sign Out</span>}
         </button>
       </div>
     </div>

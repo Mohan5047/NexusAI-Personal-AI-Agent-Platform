@@ -7,14 +7,16 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { DEMO_AGENTS } from '../data/mockData';
+import { DEMO_AGENTS, INITIAL_RESEARCH_REPORTS, INITIAL_SETTINGS } from '../data/mockData';
 import {
-  aiService,
-  apiService,
+  activityService,
+  ApiError,
+  checkApiHealth,
+  conversationService,
+  memoryService,
   researchService,
-  SERVICE_CONFIG,
-  storageService,
-  type BackendHealth,
+  taskService,
+  type ApiHealthResponse,
 } from '../services';
 import type {
   ActivityEvent,
@@ -31,6 +33,7 @@ import type {
   ThemeMode,
 } from '../types';
 import { generateId } from '../utils/id';
+import { useAuth } from './AuthContext';
 
 export type BackendStatus = 'mock' | 'connecting' | 'connected' | 'offline';
 
@@ -45,10 +48,11 @@ export interface NexusContextValue {
   state: NexusStateSnapshot;
   agents: AgentProfile[];
   backendStatus: BackendStatus;
-  backendInfo: BackendHealth | null;
+  backendInfo: ApiHealthResponse | null;
   retryBackendConnection: () => Promise<void>;
   isGeneratingReply: boolean;
   isGeneratingResearch: boolean;
+  isLoadingData: boolean;
   toasts: ToastItem[];
   commandSearchOpen: boolean;
   setCommandSearchOpen: (open: boolean) => void;
@@ -70,6 +74,7 @@ export interface NexusContextValue {
   // Conversations & AI Chat
   createConversation: (agentId?: string, title?: string) => Conversation;
   selectConversation: (id: string) => void;
+  renameConversation: (id: string, title: string) => Promise<void>;
   deleteConversation: (id: string) => void;
   clearConversationMessages: (id: string) => void;
   sendMessage: (
@@ -78,7 +83,7 @@ export interface NexusContextValue {
   ) => Promise<void>;
   regenerateLastReply: (conversationId: string) => Promise<void>;
 
-  // Research
+  // Research (Phase 3 will connect live web retrieval)
   runResearchTopic: (topic: string) => Promise<ResearchReport>;
   toggleSaveReport: (id: string) => void;
   deleteReport: (id: string) => void;
@@ -99,6 +104,27 @@ export interface NexusContextValue {
 
 const NexusContext = createContext<NexusContextValue | null>(null);
 
+function makeEmptySnapshot(): NexusStateSnapshot {
+  return {
+    tasks: [],
+    conversations: [],
+    activeConversationId: null,
+    researchReports: INITIAL_RESEARCH_REPORTS,
+    memories: [],
+    activities: [],
+    settings: INITIAL_SETTINGS,
+  };
+}
+
+function makeInitials(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'NU';
+  return parts
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() ?? '')
+    .join('');
+}
+
 function makeActivity(
   type: ActivityType,
   title: string,
@@ -116,12 +142,12 @@ function makeActivity(
 }
 
 export function NexusProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<NexusStateSnapshot>(() => storageService.loadState());
-  const [agents, setAgents] = useState<AgentProfile[]>(DEMO_AGENTS);
-  const [backendStatus, setBackendStatus] = useState<BackendStatus>(() =>
-    SERVICE_CONFIG.useMockServices ? 'mock' : 'connecting'
-  );
-  const [backendInfo, setBackendInfo] = useState<BackendHealth | null>(null);
+  const { user, isAuthenticated, updateProfile } = useAuth();
+
+  const [state, setState] = useState<NexusStateSnapshot>(() => makeEmptySnapshot());
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>('connecting');
+  const [backendInfo, setBackendInfo] = useState<ApiHealthResponse | null>(null);
+  const [isLoadingData, setIsLoadingData] = useState(false);
   const [isGeneratingReply, setIsGeneratingReply] = useState(false);
   const [isGeneratingResearch, setIsGeneratingResearch] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -132,14 +158,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
     stateRef.current = state;
   }, [state]);
 
-  const useLiveApi = backendStatus === 'connected';
-
-  // Persist local snapshot in browser storage (keeps offline fallback seamless)
-  useEffect(() => {
-    storageService.saveState(state);
-  }, [state]);
-
-  // Sync theme class on <html>
+  // Sync light/dark theme class on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (state.settings.theme === 'dark') {
@@ -173,58 +192,82 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
     }, 3400);
   }, []);
 
-  const hydrateFromBackend = useCallback(
-    async (notifyOnFailure = true) => {
-      setBackendStatus('connecting');
-      try {
-        const health = await apiService.checkHealth();
-        const [snapshot, remoteAgents] = await Promise.all([
-          apiService.fetchState(),
-          apiService.listAgents(),
-        ]);
-        setBackendInfo(health);
-        setState(snapshot);
-        if (remoteAgents.length > 0) setAgents(remoteAgents);
-        setBackendStatus('connected');
-      } catch {
-        setBackendInfo(null);
-        setBackendStatus('offline');
-        if (notifyOnFailure) {
-          pushToast({
-            title: 'Backend unreachable',
-            description: 'Running on local fallback data until FastAPI is online.',
-            variant: 'warning',
-          });
-        }
-      }
-    },
-    [pushToast]
-  );
-
-  // Hydrate automatically on mount when VITE_USE_MOCK_SERVICES=false
-  useEffect(() => {
-    if (!SERVICE_CONFIG.useMockServices) {
-      void hydrateFromBackend(true);
+  const refreshActivities = useCallback(async () => {
+    try {
+      const activities = await activityService.list({ limit: 100 });
+      setState((prev) => ({ ...prev, activities }));
+    } catch {
+      // Keep current list on transient error
     }
-  }, [hydrateFromBackend]);
+  }, []);
+
+  const hydrateAuthenticatedData = useCallback(async () => {
+    if (!isAuthenticated || !user) return;
+    setBackendStatus('connecting');
+    setIsLoadingData(true);
+    try {
+      const [health, tasks, conversations, memories, activities] = await Promise.all([
+        checkApiHealth(),
+        taskService.list(),
+        conversationService.list(),
+        memoryService.list(),
+        activityService.list({ limit: 100 }),
+      ]);
+      const prefs = user.preferences ?? {};
+      const nextSettings: AppSettings = {
+        profile: {
+          name: user.full_name,
+          email: user.email,
+          role: prefs.role || user.username,
+          initials: makeInitials(user.full_name),
+          timezone: prefs.timezone || INITIAL_SETTINGS.profile.timezone,
+        },
+        theme: prefs.theme === 'dark' ? 'dark' : 'light',
+        notifications: prefs.notifications ?? INITIAL_SETTINGS.notifications,
+        aiPreferences: prefs.aiPreferences ?? INITIAL_SETTINGS.aiPreferences,
+      };
+      setBackendInfo(health);
+      setBackendStatus('connected');
+      setState((prev) => ({
+        ...prev,
+        tasks,
+        conversations,
+        activeConversationId:
+          prev.activeConversationId &&
+          conversations.some((c) => c.id === prev.activeConversationId)
+            ? prev.activeConversationId
+            : (conversations[0]?.id ?? null),
+        memories,
+        activities,
+        settings: nextSettings,
+      }));
+    } catch {
+      setBackendStatus('offline');
+      pushToast({
+        title: 'Failed to sync workspace',
+        description: 'Could not reach the FastAPI backend.',
+        variant: 'warning',
+      });
+    } finally {
+      setIsLoadingData(false);
+    }
+  }, [isAuthenticated, user, pushToast]);
+
+  // Hydrate real database records whenever user signs in; clear on logout
+  useEffect(() => {
+    if (!isAuthenticated || !user) {
+      setState(makeEmptySnapshot());
+      setBackendInfo(null);
+      setBackendStatus('connecting');
+      return;
+    }
+    void hydrateAuthenticatedData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, user?.id]);
 
   const retryBackendConnection = useCallback(async () => {
-    await hydrateFromBackend(true);
-  }, [hydrateFromBackend]);
-
-  const syncSettingsToApi = useCallback(
-    (nextSettings: AppSettings) => {
-      if (!useLiveApi) return;
-      void apiService.updateSettings(nextSettings).catch(() => {
-        pushToast({
-          title: 'Failed to sync settings',
-          description: 'Changes were kept locally.',
-          variant: 'warning',
-        });
-      });
-    },
-    [useLiveApi, pushToast]
-  );
+    await hydrateAuthenticatedData();
+  }, [hydrateAuthenticatedData]);
 
   const logActivity = useCallback(
     (type: ActivityType, title: string, description: string, route?: string) => {
@@ -233,31 +276,40 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         activities: [event, ...prev.activities].slice(0, 100),
       }));
-      if (useLiveApi) {
-        void apiService
-          .createActivity(type, title, description, route)
-          .then((saved) => {
-            setState((prev) => ({
-              ...prev,
-              activities: prev.activities.map((a) => (a.id === event.id ? saved : a)),
-            }));
-          })
-          .catch(() => {
-            // Keep optimistic entry
-          });
-      }
     },
-    [useLiveApi]
+    []
   );
 
-  // Theme & Settings
+  const persistPreferences = useCallback(
+    (nextSettings: AppSettings) => {
+      if (!isAuthenticated) return;
+      void updateProfile({
+        full_name: nextSettings.profile.name,
+        preferences: {
+          theme: nextSettings.theme,
+          role: nextSettings.profile.role,
+          timezone: nextSettings.profile.timezone,
+          notifications: nextSettings.notifications,
+          aiPreferences: nextSettings.aiPreferences,
+        },
+      }).catch((err) => {
+        pushToast({
+          title: 'Settings sync failed',
+          description: err instanceof ApiError ? err.detail : 'Please try again.',
+          variant: 'warning',
+        });
+      });
+    },
+    [isAuthenticated, updateProfile, pushToast]
+  );
+
   const setTheme = useCallback(
     (theme: ThemeMode) => {
       const nextSettings: AppSettings = { ...stateRef.current.settings, theme };
       setState((prev) => ({ ...prev, settings: nextSettings }));
-      syncSettingsToApi(nextSettings);
+      persistPreferences(nextSettings);
     },
-    [syncSettingsToApi]
+    [persistPreferences]
   );
 
   const toggleTheme = useCallback(() => {
@@ -269,42 +321,24 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
     (updater: (prev: AppSettings) => AppSettings) => {
       const nextSettings = updater(stateRef.current.settings);
       setState((prev) => ({ ...prev, settings: nextSettings }));
-      syncSettingsToApi(nextSettings);
+      persistPreferences(nextSettings);
     },
-    [syncSettingsToApi]
+    [persistPreferences]
   );
 
   const resetAllMockData = useCallback(() => {
-    if (useLiveApi) {
-      void apiService
-        .resetDemoData()
-        .then((snapshot) => {
-          setState(snapshot);
-          pushToast({
-            title: 'Demo data restored',
-            description: 'FastAPI database and workspace were reset to defaults.',
-            variant: 'default',
-          });
-        })
-        .catch(() => {
-          pushToast({
-            title: 'Backend reset failed',
-            description: 'Could not reach the FastAPI server.',
-            variant: 'danger',
-          });
-        });
-      return;
-    }
-    const fresh = storageService.clearState();
-    setState(fresh);
+    setState((prev) => ({
+      ...prev,
+      researchReports: INITIAL_RESEARCH_REPORTS,
+    }));
     pushToast({
-      title: 'Mock data restored',
-      description: 'All local workspace data has been reset to defaults.',
+      title: 'Demo research reset',
+      description: 'Simulated research briefs were restored. Database records remain intact.',
       variant: 'default',
     });
-  }, [useLiveApi, pushToast]);
+  }, [pushToast]);
 
-  // Tasks CRUD
+  // Tasks CRUD (PostgreSQL-backed via taskService)
   const createTask = useCallback(
     (input: Omit<Task, 'id' | 'createdAt' | 'updatedAt'>): Task => {
       const now = new Date().toISOString();
@@ -314,112 +348,87 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
         createdAt: now,
         updatedAt: now,
       };
-      const activity = makeActivity(
-        'task_created',
-        `Created task: ${tempTask.title}`,
-        `Priority: ${tempTask.priority.toUpperCase()} • Due ${tempTask.dueDate}`,
-        '/tasks'
-      );
-      setState((prev) => ({
-        ...prev,
-        tasks: [tempTask, ...prev.tasks],
-        activities: [activity, ...prev.activities].slice(0, 100),
-      }));
-      pushToast({ title: 'Task created', description: tempTask.title, variant: 'success' });
+      setState((prev) => ({ ...prev, tasks: [tempTask, ...prev.tasks] }));
 
-      if (useLiveApi) {
-        void apiService
-          .createTask(input)
-          .then((saved) => {
-            setState((prev) => ({
-              ...prev,
-              tasks: prev.tasks.map((t) => (t.id === tempTask.id ? saved : t)),
-            }));
-          })
-          .catch(() => {
-            pushToast({
-              title: 'Task sync failed',
-              description: 'Kept locally; check backend connectivity.',
-              variant: 'warning',
-            });
+      void taskService
+        .create(input)
+        .then((saved) => {
+          setState((prev) => ({
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === tempTask.id ? saved : t)),
+          }));
+          void refreshActivities();
+          pushToast({ title: 'Task saved', description: saved.title, variant: 'success' });
+        })
+        .catch((err) => {
+          setState((prev) => ({
+            ...prev,
+            tasks: prev.tasks.filter((t) => t.id !== tempTask.id),
+          }));
+          pushToast({
+            title: 'Could not create task',
+            description: err instanceof ApiError ? err.detail : 'Backend error.',
+            variant: 'danger',
           });
-      }
+        });
+
       return tempTask;
     },
-    [useLiveApi, pushToast]
+    [pushToast, refreshActivities]
   );
 
   const updateTask = useCallback(
     (id: string, updates: Partial<Omit<Task, 'id' | 'createdAt'>>) => {
-      setState((prev) => {
-        const existing = prev.tasks.find((t) => t.id === id);
-        if (!existing) return prev;
-        const updatedTask: Task = {
-          ...existing,
-          ...updates,
-          updatedAt: new Date().toISOString(),
-        };
-        const becameCompleted =
-          existing.status !== 'completed' && updatedTask.status === 'completed';
-        const activities = becameCompleted
-          ? [
-              makeActivity(
-                'task_completed',
-                `Completed task: ${updatedTask.title}`,
-                'Status updated to Completed.',
-                '/tasks'
-              ),
-              ...prev.activities,
-            ].slice(0, 100)
-          : prev.activities;
-        return {
-          ...prev,
-          tasks: prev.tasks.map((t) => (t.id === id ? updatedTask : t)),
-          activities,
-        };
-      });
-      pushToast({ title: 'Task updated', variant: 'success' });
+      const previous = stateRef.current.tasks;
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) =>
+          t.id === id ? { ...t, ...updates, updatedAt: new Date().toISOString() } : t
+        ),
+      }));
 
-      if (useLiveApi) {
-        void apiService
-          .updateTask(id, updates)
-          .then((saved) => {
-            setState((prev) => ({
-              ...prev,
-              tasks: prev.tasks.map((t) => (t.id === id ? saved : t)),
-            }));
-          })
-          .catch(() => {
-            pushToast({
-              title: 'Task update not synced',
-              description: 'Could not reach the FastAPI server.',
-              variant: 'warning',
-            });
+      void taskService
+        .update(id, updates)
+        .then((saved) => {
+          setState((prev) => ({
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === id ? saved : t)),
+          }));
+          void refreshActivities();
+          pushToast({ title: 'Task updated', variant: 'success' });
+        })
+        .catch((err) => {
+          setState((prev) => ({ ...prev, tasks: previous }));
+          pushToast({
+            title: 'Task update failed',
+            description: err instanceof ApiError ? err.detail : 'Backend error.',
+            variant: 'danger',
           });
-      }
+        });
     },
-    [useLiveApi, pushToast]
+    [pushToast, refreshActivities]
   );
 
   const deleteTask = useCallback(
     (id: string) => {
-      setState((prev) => ({
-        ...prev,
-        tasks: prev.tasks.filter((t) => t.id !== id),
-      }));
-      pushToast({ title: 'Task deleted', variant: 'default' });
+      const previous = stateRef.current.tasks;
+      setState((prev) => ({ ...prev, tasks: prev.tasks.filter((t) => t.id !== id) }));
 
-      if (useLiveApi) {
-        void apiService.deleteTask(id).catch(() => {
+      void taskService
+        .remove(id)
+        .then(() => {
+          pushToast({ title: 'Task deleted', variant: 'default' });
+        })
+        .catch((err) => {
+          setState((prev) => ({ ...prev, tasks: previous }));
           pushToast({
-            title: 'Task delete not synced',
-            description: 'Could not reach the FastAPI server.',
-            variant: 'warning',
+            title: 'Task delete failed',
+            description: err instanceof ApiError ? err.detail : 'Backend error.',
+            variant: 'danger',
           });
         });
-      }
     },
-    [useLiveApi, pushToast]
+    [pushToast]
   );
 
   const toggleTaskComplete = useCallback(
@@ -429,56 +438,43 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
       const nextStatus: TaskStatus = target.status === 'completed' ? 'pending' : 'completed';
       const completedNow = nextStatus === 'completed';
 
-      setState((prev) => {
-        const activities = completedNow
-          ? [
-              makeActivity(
-                'task_completed',
-                `Completed task: ${target.title}`,
-                'Marked complete from your workspace.',
-                '/tasks'
-              ),
-              ...prev.activities,
-            ].slice(0, 100)
-          : prev.activities;
-        return {
-          ...prev,
-          tasks: prev.tasks.map((t) =>
-            t.id === id
-              ? { ...t, status: nextStatus, updatedAt: new Date().toISOString() }
-              : t
-          ),
-          activities,
-        };
-      });
-      pushToast({
-        title: completedNow ? 'Task completed' : 'Task reopened',
-        description: target.title,
-        variant: completedNow ? 'success' : 'default',
-      });
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) =>
+          t.id === id ? { ...t, status: nextStatus, updatedAt: new Date().toISOString() } : t
+        ),
+      }));
 
-      if (useLiveApi) {
-        void apiService
-          .toggleTask(id)
-          .then((saved) => {
-            setState((prev) => ({
-              ...prev,
-              tasks: prev.tasks.map((t) => (t.id === id ? saved : t)),
-            }));
-          })
-          .catch(() => {
-            pushToast({
-              title: 'Task status not synced',
-              description: 'Kept locally; check backend connectivity.',
-              variant: 'warning',
-            });
+      void taskService
+        .updateStatus(id, nextStatus)
+        .then((saved) => {
+          setState((prev) => ({
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === id ? saved : t)),
+          }));
+          void refreshActivities();
+          pushToast({
+            title: completedNow ? 'Task completed' : 'Task reopened',
+            description: saved.title,
+            variant: completedNow ? 'success' : 'default',
           });
-      }
+        })
+        .catch((err) => {
+          setState((prev) => ({
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === id ? target : t)),
+          }));
+          pushToast({
+            title: 'Status update failed',
+            description: err instanceof ApiError ? err.detail : 'Backend error.',
+            variant: 'danger',
+          });
+        });
     },
-    [useLiveApi, pushToast]
+    [pushToast, refreshActivities]
   );
 
-  // Conversations & AI Chat
+  // Conversations & Messages (PostgreSQL-backed via conversationService)
   const createConversation = useCallback(
     (agentId?: string, title = 'New conversation'): Conversation => {
       const resolvedAgentId = agentId ?? stateRef.current.settings.aiPreferences.defaultAgentId;
@@ -497,74 +493,95 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
         activeConversationId: tempConv.id,
       }));
 
-      if (useLiveApi) {
-        void apiService
-          .createConversation(resolvedAgentId, title)
-          .then((saved) => {
-            setState((prev) => ({
-              ...prev,
-              conversations: prev.conversations.map((c) => (c.id === tempConv.id ? saved : c)),
-              activeConversationId:
-                prev.activeConversationId === tempConv.id ? saved.id : prev.activeConversationId,
-            }));
-          })
-          .catch(() => {
-            // Leave temporary local conversation usable
+      void conversationService
+        .create(resolvedAgentId, title)
+        .then((saved) => {
+          setState((prev) => ({
+            ...prev,
+            conversations: prev.conversations.map((c) => (c.id === tempConv.id ? saved : c)),
+            activeConversationId:
+              prev.activeConversationId === tempConv.id ? saved.id : prev.activeConversationId,
+          }));
+          void refreshActivities();
+        })
+        .catch(() => {
+          setState((prev) => ({
+            ...prev,
+            conversations: prev.conversations.filter((c) => c.id !== tempConv.id),
+          }));
+          pushToast({
+            title: 'Could not start conversation',
+            description: 'Please verify your backend connection.',
+            variant: 'danger',
           });
-      }
+        });
+
       return tempConv;
     },
-    [useLiveApi]
+    [pushToast, refreshActivities]
   );
 
   const selectConversation = useCallback((id: string) => {
     setState((prev) => ({ ...prev, activeConversationId: id }));
   }, []);
 
+  const renameConversation = useCallback(
+    async (id: string, title: string) => {
+      const updated = await conversationService.rename(id, title);
+      setState((prev) => ({
+        ...prev,
+        conversations: prev.conversations.map((c) => (c.id === id ? updated : c)),
+      }));
+      pushToast({ title: 'Conversation renamed', variant: 'success' });
+    },
+    [pushToast]
+  );
+
   const deleteConversation = useCallback(
     (id: string) => {
+      const previous = stateRef.current.conversations;
       setState((prev) => {
         const remaining = prev.conversations.filter((c) => c.id !== id);
-        const nextActive =
-          prev.activeConversationId === id ? (remaining[0]?.id ?? null) : prev.activeConversationId;
         return {
           ...prev,
           conversations: remaining,
-          activeConversationId: nextActive,
+          activeConversationId:
+            prev.activeConversationId === id ? (remaining[0]?.id ?? null) : prev.activeConversationId,
         };
       });
-      if (useLiveApi) {
-        void apiService.deleteConversation(id).catch(() => {
-          // Ignore network delete failures in optimistic UI
+      void conversationService.remove(id).catch(() => {
+        setState((prev) => ({ ...prev, conversations: previous }));
+        pushToast({
+          title: 'Failed to delete conversation',
+          variant: 'danger',
         });
-      }
+      });
     },
-    [useLiveApi]
+    [pushToast]
   );
 
   const clearConversationMessages = useCallback(
     (id: string) => {
-      setState((prev) => ({
-        ...prev,
-        conversations: prev.conversations.map((c) =>
-          c.id === id ? { ...c, messages: [], updatedAt: new Date().toISOString() } : c
-        ),
-      }));
-      pushToast({
-        title: 'Conversation cleared',
-        description: 'All messages in this thread have been removed.',
-      });
-      if (useLiveApi) {
-        void apiService.clearConversationMessages(id).catch(() => {
+      void conversationService
+        .clearMessages(id)
+        .then((updated) => {
+          setState((prev) => ({
+            ...prev,
+            conversations: prev.conversations.map((c) => (c.id === id ? updated : c)),
+          }));
           pushToast({
-            title: 'Clear not synced',
-            description: 'Could not reach the FastAPI server.',
-            variant: 'warning',
+            title: 'Conversation cleared',
+            description: 'All messages removed from PostgreSQL.',
+          });
+        })
+        .catch(() => {
+          pushToast({
+            title: 'Failed to clear conversation',
+            variant: 'danger',
           });
         });
-      }
     },
-    [useLiveApi, pushToast]
+    [pushToast]
   );
 
   const sendMessage = useCallback(
@@ -575,122 +592,72 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
       const trimmed = prompt.trim();
       if (!trimmed || isGeneratingReply) return;
 
-      const userMsg: ChatMessage = {
-        id: generateId('msg'),
-        role: 'user',
-        content: trimmed,
-        timestamp: new Date().toISOString(),
-      };
-
-      const targetConvId = options?.conversationId ?? stateRef.current.activeConversationId;
       const resolvedAgentId =
         options?.agentId ?? stateRef.current.settings.aiPreferences.defaultAgentId;
-
-      let activeConvId = targetConvId;
-
-      const existing = stateRef.current.conversations.find((c) => c.id === activeConvId);
-      if (!existing) {
-        const newId = generateId('conv');
-        activeConvId = newId;
-        const newConv: Conversation = {
-          id: newId,
-          title: aiService.createConversationTitle(trimmed),
-          agentId: resolvedAgentId,
-          messages: [userMsg],
-          createdAt: userMsg.timestamp,
-          updatedAt: userMsg.timestamp,
-        };
-        setState((prev) => ({
-          ...prev,
-          conversations: [newConv, ...prev.conversations],
-          activeConversationId: newId,
-        }));
-      } else {
-        const shouldRetitle = existing.messages.length === 0;
-        const updatedConv: Conversation = {
-          ...existing,
-          agentId: options?.agentId ?? existing.agentId,
-          title: shouldRetitle ? aiService.createConversationTitle(trimmed) : existing.title,
-          messages: [...existing.messages, userMsg],
-          updatedAt: userMsg.timestamp,
-        };
-        setState((prev) => ({
-          ...prev,
-          conversations: [
-            updatedConv,
-            ...prev.conversations.filter((c) => c.id !== updatedConv.id),
-          ],
-          activeConversationId: updatedConv.id,
-        }));
-      }
+      let targetConvId = options?.conversationId ?? stateRef.current.activeConversationId;
+      const existing = stateRef.current.conversations.find((c) => c.id === targetConvId);
 
       setIsGeneratingReply(true);
       try {
-        if (useLiveApi && activeConvId) {
-          let convIdForApi = activeConvId;
-          // If conversation was created optimistically without existing server row, create it first
-          if (!existing) {
-            const remoteConv = await apiService.createConversation(
-              resolvedAgentId,
-              aiService.createConversationTitle(trimmed)
-            );
-            convIdForApi = remoteConv.id;
-          }
-          const result = await apiService.sendMessage(convIdForApi, trimmed, resolvedAgentId);
+        // Ensure a real persisted conversation exists in the database first
+        if (!targetConvId || !existing) {
+          const created = await conversationService.create(
+            resolvedAgentId,
+            trimmed.length > 44 ? `${trimmed.slice(0, 44).trim()}…` : trimmed
+          );
+          targetConvId = created.id;
           setState((prev) => ({
             ...prev,
-            conversations: [
-              result.conversation,
-              ...prev.conversations.filter(
-                (c) => c.id !== activeConvId && c.id !== result.conversation.id
-              ),
-            ],
-            activeConversationId: result.conversation.id,
+            conversations: [created, ...prev.conversations],
+            activeConversationId: created.id,
           }));
-          return;
         }
 
-        const reply = await aiService.generateReply({
-          prompt: trimmed,
-          agentId: resolvedAgentId,
-          preferences: stateRef.current.settings.aiPreferences,
-          memories: stateRef.current.memories,
-        });
-
-        const agentName =
-          agents.find((a) => a.id === resolvedAgentId)?.name ?? 'Personal Assistant';
+        const exchange = await conversationService.sendMessage(
+          targetConvId,
+          trimmed,
+          resolvedAgentId
+        );
 
         setState((prev) => {
-          const conv = prev.conversations.find((c) => c.id === activeConvId);
-          if (!conv) return prev;
-          const updated: Conversation = {
-            ...conv,
-            messages: [...conv.messages, reply],
-            updatedAt: reply.timestamp,
-          };
-          const activity = makeActivity(
-            'conversation',
-            `Chatted with ${agentName}`,
-            `"${trimmed.slice(0, 68)}${trimmed.length > 68 ? '…' : ''}"`,
-            '/assistant'
-          );
+          const target = prev.conversations.find((c) => c.id === targetConvId);
+          const updatedConv: Conversation = target
+            ? {
+                ...target,
+                title: exchange.title,
+                agentId: resolvedAgentId,
+                messages: [...target.messages, exchange.userMessage, exchange.assistantMessage],
+                updatedAt: exchange.assistantMessage.timestamp,
+              }
+            : {
+                id: targetConvId!,
+                title: exchange.title,
+                agentId: resolvedAgentId,
+                messages: [exchange.userMessage, exchange.assistantMessage],
+                createdAt: exchange.userMessage.timestamp,
+                updatedAt: exchange.assistantMessage.timestamp,
+              };
           return {
             ...prev,
-            conversations: [updated, ...prev.conversations.filter((c) => c.id !== updated.id)],
-            activities: [activity, ...prev.activities].slice(0, 100),
+            conversations: [
+              updatedConv,
+              ...prev.conversations.filter((c) => c.id !== updatedConv.id),
+            ],
+            activeConversationId: updatedConv.id,
           };
         });
-      } catch {
+        void refreshActivities();
+      } catch (err) {
         pushToast({
           title: 'Message failed',
-          description: 'Could not reach the FastAPI backend. Please try again.',
+          description: err instanceof ApiError ? err.detail : 'Could not persist message.',
           variant: 'danger',
         });
       } finally {
         setIsGeneratingReply(false);
       }
     },
-    [agents, isGeneratingReply, pushToast, useLiveApi]
+    [isGeneratingReply, pushToast, refreshActivities]
   );
 
   const regenerateLastReply = useCallback(
@@ -701,71 +668,45 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
       const lastUserMessage = [...conv.messages].reverse().find((m) => m.role === 'user');
       if (!lastUserMessage) return;
 
-      setState((prev) => ({
-        ...prev,
-        conversations: prev.conversations.map((c) => {
-          if (c.id !== conversationId) return c;
-          const last = c.messages[c.messages.length - 1];
-          const trimmedMessages =
-            last && last.role === 'assistant' ? c.messages.slice(0, -1) : c.messages;
-          return { ...c, messages: trimmedMessages };
-        }),
-      }));
-
       setIsGeneratingReply(true);
       try {
-        if (useLiveApi) {
-          const updated = await apiService.regenerateLastReply(conversationId);
-          setState((prev) => ({
-            ...prev,
-            conversations: prev.conversations.map((c) =>
-              c.id === conversationId ? updated : c
-            ),
-          }));
-          pushToast({ title: 'Response regenerated', description: 'Refreshed via FastAPI.' });
-          return;
-        }
-
-        const reply = await aiService.generateReply({
-          prompt: lastUserMessage.content,
-          agentId: conv.agentId,
-          preferences: stateRef.current.settings.aiPreferences,
-          memories: stateRef.current.memories,
-        });
+        const exchange = await conversationService.sendMessage(
+          conversationId,
+          lastUserMessage.content,
+          conv.agentId
+        );
+        const newReply: ChatMessage = exchange.assistantMessage;
         setState((prev) => ({
           ...prev,
           conversations: prev.conversations.map((c) =>
             c.id === conversationId
-              ? { ...c, messages: [...c.messages, reply], updatedAt: reply.timestamp }
+              ? {
+                  ...c,
+                  messages: [...c.messages, exchange.userMessage, newReply],
+                  updatedAt: newReply.timestamp,
+                }
               : c
           ),
         }));
-        pushToast({ title: 'Response regenerated', description: 'Simulated reply refreshed.' });
+        pushToast({ title: 'Reply regenerated', description: 'Simulated reply saved to DB.' });
+      } catch {
+        pushToast({ title: 'Regenerate failed', variant: 'danger' });
       } finally {
         setIsGeneratingReply(false);
       }
     },
-    [isGeneratingReply, pushToast, useLiveApi]
+    [isGeneratingReply, pushToast]
   );
 
-  // Research
+  // Research (Phase 3 will add live web retrieval)
   const runResearchTopic = useCallback(
     async (topic: string): Promise<ResearchReport> => {
       setIsGeneratingResearch(true);
       try {
-        const report = useLiveApi
-          ? await apiService.runResearch(topic)
-          : await researchService.runResearch(topic);
-        const activity = makeActivity(
-          'research_session',
-          `Generated simulated research brief`,
-          report.topic,
-          '/research'
-        );
+        const report = await researchService.runResearch(topic);
         setState((prev) => ({
           ...prev,
           researchReports: [report, ...prev.researchReports],
-          activities: [activity, ...prev.activities].slice(0, 100),
         }));
         pushToast({
           title: 'Simulated report ready',
@@ -777,7 +718,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
         setIsGeneratingResearch(false);
       }
     },
-    [pushToast, useLiveApi]
+    [pushToast]
   );
 
   const toggleSaveReport = useCallback(
@@ -791,21 +732,9 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
           return { ...r, saved: nowSaved };
         }),
       }));
-      pushToast({
-        title: nowSaved ? 'Report saved' : 'Removed from saved',
-        variant: 'default',
-      });
-      if (useLiveApi) {
-        void apiService.toggleSaveReport(id).catch(() => {
-          pushToast({
-            title: 'Save state not synced',
-            description: 'Could not reach the FastAPI server.',
-            variant: 'warning',
-          });
-        });
-      }
+      pushToast({ title: nowSaved ? 'Report saved' : 'Removed from saved' });
     },
-    [pushToast, useLiveApi]
+    [pushToast]
   );
 
   const deleteReport = useCallback(
@@ -815,16 +744,11 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
         researchReports: prev.researchReports.filter((r) => r.id !== id),
       }));
       pushToast({ title: 'Report removed' });
-      if (useLiveApi) {
-        void apiService.deleteReport(id).catch(() => {
-          // Keep optimistic delete
-        });
-      }
     },
-    [pushToast, useLiveApi]
+    [pushToast]
   );
 
-  // Memory CRUD
+  // Memory CRUD (PostgreSQL-backed via memoryService)
   const createMemory = useCallback(
     (input: Omit<MemoryItem, 'id' | 'createdAt' | 'updatedAt'>): MemoryItem => {
       const now = new Date().toISOString();
@@ -834,96 +758,96 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
         createdAt: now,
         updatedAt: now,
       };
-      const activity = makeActivity(
-        'agent_activity',
-        `Added memory: ${tempItem.title}`,
-        `Category: ${tempItem.category}`,
-        '/memory'
-      );
-      setState((prev) => ({
-        ...prev,
-        memories: [tempItem, ...prev.memories],
-        activities: [activity, ...prev.activities].slice(0, 100),
-      }));
-      pushToast({ title: 'Memory saved', description: tempItem.title, variant: 'success' });
+      setState((prev) => ({ ...prev, memories: [tempItem, ...prev.memories] }));
 
-      if (useLiveApi) {
-        void apiService
-          .createMemory(input)
-          .then((saved) => {
-            setState((prev) => ({
-              ...prev,
-              memories: prev.memories.map((m) => (m.id === tempItem.id ? saved : m)),
-            }));
-          })
-          .catch(() => {
-            pushToast({
-              title: 'Memory sync failed',
-              description: 'Kept locally; check backend connectivity.',
-              variant: 'warning',
-            });
+      void memoryService
+        .create(input)
+        .then((saved) => {
+          setState((prev) => ({
+            ...prev,
+            memories: prev.memories.map((m) => (m.id === tempItem.id ? saved : m)),
+          }));
+          void refreshActivities();
+          pushToast({ title: 'Memory saved', description: saved.title, variant: 'success' });
+        })
+        .catch((err) => {
+          setState((prev) => ({
+            ...prev,
+            memories: prev.memories.filter((m) => m.id !== tempItem.id),
+          }));
+          pushToast({
+            title: 'Could not save memory',
+            description: err instanceof ApiError ? err.detail : 'Backend error.',
+            variant: 'danger',
           });
-      }
+        });
+
       return tempItem;
     },
-    [pushToast, useLiveApi]
+    [pushToast, refreshActivities]
   );
 
   const updateMemory = useCallback(
     (id: string, updates: Partial<Omit<MemoryItem, 'id' | 'createdAt'>>) => {
+      const previous = stateRef.current.memories;
       setState((prev) => ({
         ...prev,
         memories: prev.memories.map((m) =>
           m.id === id ? { ...m, ...updates, updatedAt: new Date().toISOString() } : m
         ),
       }));
-      pushToast({ title: 'Memory updated', variant: 'success' });
-      if (useLiveApi) {
-        void apiService
-          .updateMemory(id, updates)
-          .then((saved) => {
-            setState((prev) => ({
-              ...prev,
-              memories: prev.memories.map((m) => (m.id === id ? saved : m)),
-            }));
-          })
-          .catch(() => {
-            pushToast({
-              title: 'Memory update not synced',
-              description: 'Could not reach the FastAPI server.',
-              variant: 'warning',
-            });
+      void memoryService
+        .update(id, updates)
+        .then((saved) => {
+          setState((prev) => ({
+            ...prev,
+            memories: prev.memories.map((m) => (m.id === id ? saved : m)),
+          }));
+          pushToast({ title: 'Memory updated', variant: 'success' });
+        })
+        .catch((err) => {
+          setState((prev) => ({ ...prev, memories: previous }));
+          pushToast({
+            title: 'Memory update failed',
+            description: err instanceof ApiError ? err.detail : 'Backend error.',
+            variant: 'danger',
           });
-      }
+        });
     },
-    [pushToast, useLiveApi]
+    [pushToast]
   );
 
   const deleteMemory = useCallback(
     (id: string) => {
-      setState((prev) => ({
-        ...prev,
-        memories: prev.memories.filter((m) => m.id !== id),
-      }));
-      pushToast({ title: 'Memory deleted' });
-      if (useLiveApi) {
-        void apiService.deleteMemory(id).catch(() => {
-          // Keep optimistic delete
+      const previous = stateRef.current.memories;
+      setState((prev) => ({ ...prev, memories: prev.memories.filter((m) => m.id !== id) }));
+      void memoryService
+        .remove(id)
+        .then(() => {
+          pushToast({ title: 'Memory deleted' });
+        })
+        .catch((err) => {
+          setState((prev) => ({ ...prev, memories: previous }));
+          pushToast({
+            title: 'Memory delete failed',
+            description: err instanceof ApiError ? err.detail : 'Backend error.',
+            variant: 'danger',
+          });
         });
-      }
     },
-    [pushToast, useLiveApi]
+    [pushToast]
   );
 
   const value = useMemo<NexusContextValue>(
     () => ({
       state,
-      agents,
+      agents: DEMO_AGENTS,
       backendStatus,
       backendInfo,
       retryBackendConnection,
       isGeneratingReply,
       isGeneratingResearch,
+      isLoadingData,
       toasts,
       commandSearchOpen,
       setCommandSearchOpen,
@@ -939,6 +863,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
       toggleTaskComplete,
       createConversation,
       selectConversation,
+      renameConversation,
       deleteConversation,
       clearConversationMessages,
       sendMessage,
@@ -953,12 +878,12 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       state,
-      agents,
       backendStatus,
       backendInfo,
       retryBackendConnection,
       isGeneratingReply,
       isGeneratingResearch,
+      isLoadingData,
       toasts,
       commandSearchOpen,
       pushToast,
@@ -973,6 +898,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
       toggleTaskComplete,
       createConversation,
       selectConversation,
+      renameConversation,
       deleteConversation,
       clearConversationMessages,
       sendMessage,

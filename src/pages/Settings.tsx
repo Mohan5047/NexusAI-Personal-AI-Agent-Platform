@@ -14,7 +14,7 @@ import { Badge } from '../components/common/Badge';
 import { Button } from '../components/common/Button';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { useNexus } from '../hooks/useNexus';
-import { SERVICE_CONFIG } from '../services';
+import { API_BASE_URL } from '../services';
 import type { ThemeMode } from '../types';
 import { cn } from '../utils/cn';
 
@@ -472,12 +472,12 @@ export function Settings() {
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Endpoint:{' '}
                 <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] dark:bg-slate-800">
-                  {SERVICE_CONFIG.apiBaseUrl}
+                  {API_BASE_URL}
                 </code>
                 {backendInfo && (
                   <span className="ml-2">
-                    • v{backendInfo.version} • DB: {backendInfo.database} • LLM:{' '}
-                    {backendInfo.llmMode}
+                    • v{backendInfo.version} • DB: {backendInfo.database} • AI:{' '}
+                    {backendInfo.ai_mode}
                   </span>
                 )}
               </p>
