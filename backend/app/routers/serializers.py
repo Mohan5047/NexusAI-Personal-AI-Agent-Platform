@@ -1,103 +1,91 @@
-"""Helpers to serialize SQLAlchemy ORM models into API response schemas."""
+"""ORM-to-Pydantic serialization helpers for clean API responses."""
 
-from app.models import (
-    ActivityEventModel,
-    ConversationModel,
-    MemoryItemModel,
-    MessageModel,
-    ResearchReportModel,
-    SettingsModel,
-    TaskModel,
-    iso_utc,
-)
-from app.schemas import (
-    ActivityOut,
-    AppSettingsSchema,
-    ChatMessageOut,
-    ConversationOut,
-    MemoryOut,
-    ResearchReportOut,
-    TaskOut,
-)
+from app.database.base import iso_utc
+from app.models.activity import Activity
+from app.models.conversation import Conversation
+from app.models.memory import Memory
+from app.models.message import Message
+from app.models.task import Task
+from app.models.user import User
+from app.schemas.activity import ActivityOut
+from app.schemas.conversation import ConversationOut
+from app.schemas.memory import MemoryOut
+from app.schemas.message import MessageOut
+from app.schemas.task import TaskOut
+from app.schemas.user import UserOut
 
 
-def serialize_task(task: TaskModel) -> TaskOut:
+def serialize_user(user: User) -> UserOut:
+    return UserOut(
+        id=user.id,
+        username=user.username,
+        email=user.email,
+        full_name=user.full_name,
+        profile_image=user.profile_image,
+        preferences=dict(user.preferences or {}),
+        created_at=iso_utc(user.created_at),
+        updated_at=iso_utc(user.updated_at),
+    )
+
+
+def serialize_task(task: Task) -> TaskOut:
     return TaskOut(
         id=task.id,
+        user_id=task.user_id,
         title=task.title,
         description=task.description,
         priority=task.priority,  # type: ignore[arg-type]
         status=task.status,  # type: ignore[arg-type]
-        dueDate=task.due_date,
+        due_date=task.due_date,
         tags=list(task.tags or []),
-        createdAt=iso_utc(task.created_at),
-        updatedAt=iso_utc(task.updated_at),
+        created_at=iso_utc(task.created_at),
+        updated_at=iso_utc(task.updated_at),
     )
 
 
-def serialize_message(msg: MessageModel) -> ChatMessageOut:
-    return ChatMessageOut(
-        id=msg.id,
-        role=msg.role,  # type: ignore[arg-type]
-        content=msg.content,
-        timestamp=iso_utc(msg.timestamp),
-        agentId=msg.agent_id,
+def serialize_message(message: Message) -> MessageOut:
+    return MessageOut(
+        id=message.id,
+        conversation_id=message.conversation_id,
+        user_id=message.user_id,
+        role=message.role,  # type: ignore[arg-type]
+        content=message.content,
+        agent_id=message.agent_id,
+        created_at=iso_utc(message.created_at),
     )
 
 
-def serialize_conversation(conv: ConversationModel) -> ConversationOut:
+def serialize_conversation(conv: Conversation) -> ConversationOut:
     return ConversationOut(
         id=conv.id,
+        user_id=conv.user_id,
         title=conv.title,
-        agentId=conv.agent_id,
+        agent_id=conv.agent_id,
         messages=[serialize_message(m) for m in conv.messages],
-        createdAt=iso_utc(conv.created_at),
-        updatedAt=iso_utc(conv.updated_at),
+        created_at=iso_utc(conv.created_at),
+        updated_at=iso_utc(conv.updated_at),
     )
 
 
-def serialize_research(report: ResearchReportModel) -> ResearchReportOut:
-    return ResearchReportOut(
-        id=report.id,
-        topic=report.topic,
-        summary=report.summary,
-        keyFindings=list(report.key_findings or []),
-        recommendations=list(report.recommendations or []),
-        sources=list(report.sources or []),
-        createdAt=iso_utc(report.created_at),
-        saved=report.saved,
-        isSimulated=report.is_simulated,
-    )
-
-
-def serialize_memory(memory: MemoryItemModel) -> MemoryOut:
+def serialize_memory(memory: Memory) -> MemoryOut:
     return MemoryOut(
         id=memory.id,
+        user_id=memory.user_id,
         title=memory.title,
         content=memory.content,
         category=memory.category,  # type: ignore[arg-type]
         tags=list(memory.tags or []),
-        createdAt=iso_utc(memory.created_at),
-        updatedAt=iso_utc(memory.updated_at),
+        created_at=iso_utc(memory.created_at),
+        updated_at=iso_utc(memory.updated_at),
     )
 
 
-def serialize_activity(event: ActivityEventModel) -> ActivityOut:
+def serialize_activity(event: Activity) -> ActivityOut:
     return ActivityOut(
         id=event.id,
-        type=event.type,  # type: ignore[arg-type]
-        title=event.title,
+        user_id=event.user_id,
+        activity_type=event.activity_type,
         description=event.description,
-        timestamp=iso_utc(event.timestamp),
-        route=event.route,
         metadata=event.metadata_json,
-    )
-
-
-def serialize_settings(row: SettingsModel) -> AppSettingsSchema:
-    return AppSettingsSchema(
-        profile=row.profile,
-        theme=row.theme,  # type: ignore[arg-type]
-        notifications=row.notifications,
-        aiPreferences=row.ai_preferences,
+        created_at=iso_utc(event.created_at),
     )

@@ -4,75 +4,92 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 
+from app import models  # noqa: F401 — ensure ORM metadata is registered
 from app.core.config import get_settings
-from app.db.seed import seed_database
-from app.db.session import SessionLocal, init_db
-from app.routers import activities, agents, conversations, memories, research, settings, tasks
-from app.schemas import HealthResponse
+from app.database.base import Base
+from app.database.connection import engine
+from app.routers import activities, auth, conversations, memories, messages, tasks, users
 
-app_settings = get_settings()
+settings = get_settings()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    init_db()
-    if app_settings.seed_demo_data:
-        db = SessionLocal()
-        try:
-            seed_database(db)
-        finally:
-            db.close()
+    # Ensure tables exist for local SQLite dev; use Alembic migrations for Supabase PostgreSQL.
+    if settings.database_url.startswith("sqlite"):
+        Base.metadata.create_all(bind=engine)
     yield
 
 
+OPENAPI_TAGS = [
+    {"name": "Authentication", "description": "User registration, Argon2/JWT login, logout, and session checks."},
+    {"name": "Users", "description": "Authenticated user profile read and update endpoints."},
+    {"name": "Tasks", "description": "User-isolated task CRUD, status transitions, filtering, and search."},
+    {"name": "Conversations", "description": "User-isolated AI chat threads with rename and cascade delete."},
+    {"name": "Messages", "description": "Persistent user and simulated assistant messages inside conversations."},
+    {"name": "Memories", "description": "User-isolated memory bank CRUD with category and search filtering."},
+    {"name": "Activities", "description": "Chronological audit trail of user actions."},
+    {"name": "Health", "description": "Service and database readiness checks."},
+]
+
 app = FastAPI(
-    title=app_settings.app_name,
-    version=app_settings.app_version,
+    title=settings.app_name,
+    version=settings.app_version,
     description=(
-        "REST API backend for NexusAI — Personal AI Agent Platform. "
-        "Provides persistent storage for tasks, conversations, demo agents, "
-        "research reports, memories, activity logs, and settings."
+        "Production-structured FastAPI backend for NexusAI — Personal AI Agent Platform. "
+        "Provides Argon2id + JWT authentication, PostgreSQL/SQLAlchemy persistence, "
+        "Alembic migrations, and user-isolated REST APIs. AI responses remain simulated until Phase 3."
     ),
+    openapi_tags=OPENAPI_TAGS,
+    debug=settings.debug,
     lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=app_settings.cors_origin_list,
+    allow_origins=settings.cors_origin_list,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 
-def _health_payload() -> HealthResponse:
-    db_type = "sqlite" if app_settings.database_url.startswith("sqlite") else "postgresql"
-    llm_mode = "live" if app_settings.llm_api_key else "simulated"
-    return HealthResponse(
-        status="ok",
-        appName=app_settings.app_name,
-        version=app_settings.app_version,
-        database=db_type,
-        llmMode=llm_mode,
-    )
+def _health_response() -> dict[str, str]:
+    db_status = "ok"
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception:
+        db_status = "unavailable"
+    return {
+        "status": "ok" if db_status == "ok" else "degraded",
+        "app": settings.app_name,
+        "version": settings.app_version,
+        "environment": settings.environment,
+        "database": "sqlite" if settings.database_url.startswith("sqlite") else "postgresql",
+        "database_status": db_status,
+        "ai_mode": "simulated",
+    }
 
 
-@app.get("/health", response_model=HealthResponse, tags=["Health"])
-def health_root() -> HealthResponse:
-    return _health_payload()
+@app.get("/health", tags=["Health"], summary="Root health check")
+def health_root() -> dict[str, str]:
+    return _health_response()
 
 
-@app.get(f"{app_settings.api_v1_prefix}/health", response_model=HealthResponse, tags=["Health"])
-def health_v1() -> HealthResponse:
-    return _health_payload()
+@app.get(f"{settings.api_v1_prefix}/health", tags=["Health"], summary="API v1 health check")
+def health_v1() -> dict[str, str]:
+    return _health_response()
 
 
-# Mount v1 domain routers
-app.include_router(agents.router, prefix=app_settings.api_v1_prefix)
-app.include_router(tasks.router, prefix=app_settings.api_v1_prefix)
-app.include_router(conversations.router, prefix=app_settings.api_v1_prefix)
-app.include_router(research.router, prefix=app_settings.api_v1_prefix)
-app.include_router(memories.router, prefix=app_settings.api_v1_prefix)
-app.include_router(activities.router, prefix=app_settings.api_v1_prefix)
-app.include_router(settings.router, prefix=app_settings.api_v1_prefix)
+# Mount all v1 routers
+api_prefix = settings.api_v1_prefix
+app.include_router(auth.router, prefix=api_prefix)
+app.include_router(users.router, prefix=api_prefix)
+app.include_router(tasks.router, prefix=api_prefix)
+app.include_router(conversations.router, prefix=api_prefix)
+app.include_router(messages.router, prefix=api_prefix)
+app.include_router(memories.router, prefix=api_prefix)
+app.include_router(activities.router, prefix=api_prefix)
