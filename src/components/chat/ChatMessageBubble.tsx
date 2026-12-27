@@ -140,9 +140,6 @@ export function ChatMessageBubble({
               <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
                 {agentName}
               </span>
-              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                Simulated
-              </span>
             </div>
           )}
 

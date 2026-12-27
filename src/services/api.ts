@@ -124,6 +124,9 @@ export interface ApiHealthResponse {
   database: string;
   database_status: string;
   ai_mode: string;
+  ai_provider?: string;
+  ai_model?: string | null;
+  search_configured?: boolean;
 }
 
 export function checkApiHealth(): Promise<ApiHealthResponse> {

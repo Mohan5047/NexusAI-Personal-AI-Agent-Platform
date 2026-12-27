@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   History,
   MessageSquarePlus,
   Pencil,
+  RefreshCw,
   Send,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
+import { AgentTimeline } from '../components/chat/AgentTimeline';
+import { ApprovalCard } from '../components/chat/ApprovalCard';
 import { ChatMessageBubble } from '../components/chat/ChatMessageBubble';
 import { TypingIndicator } from '../components/chat/TypingIndicator';
 import { Button } from '../components/common/Button';
@@ -30,7 +34,16 @@ export function Assistant() {
   const {
     state,
     agents,
+    backendInfo,
     isGeneratingReply,
+    lastTimeline,
+    lastToolCalls,
+    lastExecutionStatus,
+    lastTokenUsage,
+    lastAgentError,
+    pendingApprovals,
+    decideApproval,
+    clearAgentError,
     createConversation,
     selectConversation,
     renameConversation,
@@ -41,6 +54,7 @@ export function Assistant() {
   } = useNexus();
 
   const [input, setInput] = useState('');
+  const [lastPromptSent, setLastPromptSent] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -93,6 +107,7 @@ export function Assistant() {
   const handleSend = async (promptOverride?: string) => {
     const text = (promptOverride ?? input).trim();
     if (!text || isGeneratingReply) return;
+    setLastPromptSent(text);
     setInput('');
     await sendMessage(text, {
       agentId: selectedAgentId,
@@ -328,9 +343,64 @@ export function Assistant() {
         <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
           <div className="mx-auto max-w-3xl space-y-5">
             <MockModeBanner
-              label="Mock AI Mode"
-              description="Responses are simulated locally for Phase 1 frontend testing. No live LLM or API keys are connected."
+              label={
+                backendInfo?.ai_mode === 'live'
+                  ? `Live LangGraph Agent (${backendInfo.ai_model || backendInfo.ai_provider})`
+                  : 'AI Provider Not Configured'
+              }
+              description={
+                backendInfo?.ai_mode === 'live'
+                  ? 'Connected to the real LangGraph workflow with tool calling, memory retrieval, and backend-enforced approval gates.'
+                  : 'Set AI_API_KEY and AI_MODEL in backend/.env to enable real LLM reasoning and tool calling. Responses are not mocked.'
+              }
             />
+
+            {lastAgentError && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+                <div className="flex min-w-0 items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{lastAgentError}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {lastPromptSent && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={isGeneratingReply}
+                      onClick={() => void handleSend(lastPromptSent)}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Retry
+                    </Button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={clearAgentError}
+                    aria-label="Dismiss error"
+                    className="rounded p-1 hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {pendingApprovals.map((approval) => (
+              <ApprovalCard
+                key={approval.approval_id || approval.id}
+                approval={approval}
+                onDecision={decideApproval}
+              />
+            ))}
+
+            {lastTimeline.length > 0 && (
+              <AgentTimeline
+                timeline={lastTimeline}
+                toolCalls={lastToolCalls}
+                executionStatus={lastExecutionStatus ?? undefined}
+                tokenUsage={lastTokenUsage}
+              />
+            )}
 
             {!activeConversation || activeConversation.messages.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200/80 bg-white px-6 py-12 text-center shadow-xs dark:border-slate-800 dark:bg-slate-900">
@@ -410,7 +480,7 @@ export function Assistant() {
               </Button>
             </div>
             <p className="mt-2 text-center text-[11px] text-slate-400 dark:text-slate-500">
-              Simulated Phase 1 AI responses • Enter to send • Shift + Enter for a new line
+              Powered by LangGraph Agent API • Enter to send • Shift + Enter for a new line
             </p>
           </div>
         </div>

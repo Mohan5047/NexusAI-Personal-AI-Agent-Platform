@@ -10,6 +10,7 @@ import React, {
 import { DEMO_AGENTS, INITIAL_RESEARCH_REPORTS, INITIAL_SETTINGS } from '../data/mockData';
 import {
   activityService,
+  agentService,
   ApiError,
   checkApiHealth,
   conversationService,
@@ -17,6 +18,10 @@ import {
   researchService,
   taskService,
   type ApiHealthResponse,
+  type PendingApprovalItem,
+  type TimelineStep,
+  type TokenUsageInfo,
+  type ToolCallLog,
 } from '../services';
 import type {
   ActivityEvent,
@@ -53,6 +58,14 @@ export interface NexusContextValue {
   isGeneratingReply: boolean;
   isGeneratingResearch: boolean;
   isLoadingData: boolean;
+  lastTimeline: TimelineStep[];
+  lastToolCalls: ToolCallLog[];
+  lastExecutionStatus: string | null;
+  lastTokenUsage: TokenUsageInfo | null;
+  lastAgentError: string | null;
+  pendingApprovals: PendingApprovalItem[];
+  decideApproval: (approvalId: string, decision: 'approve' | 'reject') => Promise<void>;
+  clearAgentError: () => void;
   toasts: ToastItem[];
   commandSearchOpen: boolean;
   setCommandSearchOpen: (open: boolean) => void;
@@ -150,6 +163,12 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [isGeneratingReply, setIsGeneratingReply] = useState(false);
   const [isGeneratingResearch, setIsGeneratingResearch] = useState(false);
+  const [lastTimeline, setLastTimeline] = useState<TimelineStep[]>([]);
+  const [lastToolCalls, setLastToolCalls] = useState<ToolCallLog[]>([]);
+  const [lastExecutionStatus, setLastExecutionStatus] = useState<string | null>(null);
+  const [lastTokenUsage, setLastTokenUsage] = useState<TokenUsageInfo | null>(null);
+  const [lastAgentError, setLastAgentError] = useState<string | null>(null);
+  const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalItem[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [commandSearchOpen, setCommandSearchOpen] = useState(false);
 
@@ -206,12 +225,13 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
     setBackendStatus('connecting');
     setIsLoadingData(true);
     try {
-      const [health, tasks, conversations, memories, activities] = await Promise.all([
+      const [health, tasks, conversations, memories, activities, approvals] = await Promise.all([
         checkApiHealth(),
         taskService.list(),
         conversationService.list(),
         memoryService.list(),
         activityService.list({ limit: 100 }),
+        agentService.listApprovals('pending').catch(() => []),
       ]);
       const prefs = user.preferences ?? {};
       const nextSettings: AppSettings = {
@@ -228,6 +248,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
       };
       setBackendInfo(health);
       setBackendStatus('connected');
+      setPendingApprovals(approvals);
       setState((prev) => ({
         ...prev,
         tasks,
@@ -598,6 +619,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
       const existing = stateRef.current.conversations.find((c) => c.id === targetConvId);
 
       setIsGeneratingReply(true);
+      setLastAgentError(null);
       try {
         // Ensure a real persisted conversation exists in the database first
         if (!targetConvId || !existing) {
@@ -613,29 +635,34 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
           }));
         }
 
-        const exchange = await conversationService.sendMessage(
-          targetConvId,
-          trimmed,
-          resolvedAgentId
-        );
+        // Real LangGraph AI agent execution endpoint
+        const res = await agentService.chat(targetConvId, trimmed, resolvedAgentId);
+
+        setLastTimeline(res.timeline);
+        setLastToolCalls(res.toolCalls);
+        setLastExecutionStatus(res.executionStatus);
+        setLastTokenUsage(res.tokenUsage);
+        if (res.pendingApprovals.length > 0) {
+          setPendingApprovals((prev) => [...res.pendingApprovals, ...prev]);
+        }
 
         setState((prev) => {
-          const target = prev.conversations.find((c) => c.id === targetConvId);
+          const target = prev.conversations.find((c) => c.id === res.conversationId);
           const updatedConv: Conversation = target
             ? {
                 ...target,
-                title: exchange.title,
-                agentId: resolvedAgentId,
-                messages: [...target.messages, exchange.userMessage, exchange.assistantMessage],
-                updatedAt: exchange.assistantMessage.timestamp,
+                title: res.conversationTitle,
+                agentId: res.agentId,
+                messages: [...target.messages, res.userMessage, res.assistantMessage],
+                updatedAt: res.assistantMessage.timestamp,
               }
             : {
-                id: targetConvId!,
-                title: exchange.title,
-                agentId: resolvedAgentId,
-                messages: [exchange.userMessage, exchange.assistantMessage],
-                createdAt: exchange.userMessage.timestamp,
-                updatedAt: exchange.assistantMessage.timestamp,
+                id: res.conversationId,
+                title: res.conversationTitle,
+                agentId: res.agentId,
+                messages: [res.userMessage, res.assistantMessage],
+                createdAt: res.userMessage.timestamp,
+                updatedAt: res.assistantMessage.timestamp,
               };
           return {
             ...prev,
@@ -646,11 +673,30 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
             activeConversationId: updatedConv.id,
           };
         });
+
+        // Refresh database-backed state if agent tools mutated tasks/memories
+        const mutatedTasks = res.actions.some((a) => a.type.startsWith('task_'));
+        const mutatedMemories = res.actions.some((a) => a.type.startsWith('memory_'));
+        if (mutatedTasks || mutatedMemories) {
+          const [freshTasks, freshMemories] = await Promise.all([
+            mutatedTasks ? taskService.list() : Promise.resolve(null),
+            mutatedMemories ? memoryService.list() : Promise.resolve(null),
+          ]);
+          setState((prev) => ({
+            ...prev,
+            ...(freshTasks ? { tasks: freshTasks } : {}),
+            ...(freshMemories ? { memories: freshMemories } : {}),
+          }));
+        }
         void refreshActivities();
       } catch (err) {
+        const message =
+          err instanceof ApiError ? err.detail : 'Could not complete AI agent request.';
+        setLastAgentError(message);
+        setLastExecutionStatus('failed');
         pushToast({
-          title: 'Message failed',
-          description: err instanceof ApiError ? err.detail : 'Could not persist message.',
+          title: 'AI Agent Error',
+          description: message,
           variant: 'danger',
         });
       } finally {
@@ -659,6 +705,43 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
     },
     [isGeneratingReply, pushToast, refreshActivities]
   );
+
+  const decideApproval = useCallback(
+    async (approvalId: string, decision: 'approve' | 'reject') => {
+      try {
+        const resolved = await agentService.decideApproval(approvalId, decision);
+        setPendingApprovals((prev) =>
+          prev.filter((a) => (a.approval_id || a.id) !== approvalId)
+        );
+        // Sync tasks/memories after approved deletion or preference update
+        const [freshTasks, freshMemories] = await Promise.all([
+          taskService.list().catch(() => null),
+          memoryService.list().catch(() => null),
+        ]);
+        setState((prev) => ({
+          ...prev,
+          ...(freshTasks ? { tasks: freshTasks } : {}),
+          ...(freshMemories ? { memories: freshMemories } : {}),
+        }));
+        void refreshActivities();
+        setLastExecutionStatus(decision === 'approve' ? 'completed' : 'cancelled');
+        pushToast({
+          title: decision === 'approve' ? 'Action confirmed' : 'Action cancelled',
+          description: resolved.result_summary || resolved.target_resource,
+          variant: decision === 'approve' ? 'success' : 'default',
+        });
+      } catch (err) {
+        pushToast({
+          title: 'Approval failed',
+          description: err instanceof ApiError ? err.detail : 'Could not process approval.',
+          variant: 'danger',
+        });
+      }
+    },
+    [pushToast, refreshActivities]
+  );
+
+  const clearAgentError = useCallback(() => setLastAgentError(null), []);
 
   const regenerateLastReply = useCallback(
     async (conversationId: string): Promise<void> => {
@@ -848,6 +931,14 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
       isGeneratingReply,
       isGeneratingResearch,
       isLoadingData,
+      lastTimeline,
+      lastToolCalls,
+      lastExecutionStatus,
+      lastTokenUsage,
+      lastAgentError,
+      pendingApprovals,
+      decideApproval,
+      clearAgentError,
       toasts,
       commandSearchOpen,
       setCommandSearchOpen,
@@ -884,6 +975,14 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
       isGeneratingReply,
       isGeneratingResearch,
       isLoadingData,
+      lastTimeline,
+      lastToolCalls,
+      lastExecutionStatus,
+      lastTokenUsage,
+      lastAgentError,
+      pendingApprovals,
+      decideApproval,
+      clearAgentError,
       toasts,
       commandSearchOpen,
       pushToast,

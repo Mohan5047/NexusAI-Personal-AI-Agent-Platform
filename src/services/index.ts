@@ -1,4 +1,15 @@
 export { activityService } from './activityService';
+export {
+  agentService,
+  type AgentActionItem,
+  type AgentExecutionRecord,
+  type MappedAgentChatResult,
+  type PendingApprovalItem,
+  type RegisteredAgentInfo,
+  type TimelineStep,
+  type TokenUsageInfo,
+  type ToolCallLog,
+} from './agentService';
 export { aiService } from './aiService';
 export {
   API_BASE_URL,
