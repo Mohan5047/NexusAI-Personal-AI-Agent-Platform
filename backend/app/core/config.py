@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "NexusAI API"
-    app_version: str = "0.2.0"
+    app_version: str = "0.3.0"
     environment: str = "development"
     debug: bool = False
     api_v1_prefix: str = "/api/v1"
@@ -29,14 +29,53 @@ class Settings(BaseSettings):
     # CORS
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173"
 
-    # Rate limiting for authentication endpoints
+    # Rate limiting for authentication & agent endpoints
     auth_rate_limit_requests: int = 10
     auth_rate_limit_window_seconds: int = 60
+    agent_rate_limit_requests: int = 30
+    agent_rate_limit_window_seconds: int = 60
 
-    # Server-side AI config (simulated in Phase 2; LLM execution belongs to Phase 3)
-    llm_provider: str = "mock"
+    # Centralized AI / LLM provider configuration (server-side ONLY — never expose to frontend)
+    ai_provider: str = "openai"
+    ai_model: str = ""
+    ai_api_key: str = ""
+    ai_base_url: str = ""
+    ai_temperature: float = 0.2
+    ai_timeout_seconds: float = 45.0
+    ai_max_retries: int = 2
+    ai_max_tool_calls: int = 6
+    ai_max_graph_iterations: int = 8
+    ai_memory_token_budget: int = 800
+
+    # Optional external web search provider for Research Agent (e.g. "tavily")
+    search_provider: str = ""
+    search_api_key: str = ""
+    search_timeout_seconds: float = 15.0
+
+    # Legacy alias fallback kept non-breaking for existing .env files
+    llm_provider: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
+
+    @property
+    def effective_ai_provider(self) -> str:
+        return (self.ai_provider or self.llm_provider or "openai").strip().lower()
+
+    @property
+    def effective_ai_api_key(self) -> str:
+        return (self.ai_api_key or self.llm_api_key or "").strip()
+
+    @property
+    def effective_ai_model(self) -> str:
+        return (self.ai_model or self.llm_model or "").strip()
+
+    @property
+    def ai_configured(self) -> bool:
+        return bool(self.effective_ai_api_key and self.effective_ai_model)
+
+    @property
+    def search_configured(self) -> bool:
+        return bool(self.search_provider.strip() and self.search_api_key.strip())
 
     @property
     def cors_origin_list(self) -> list[str]:
