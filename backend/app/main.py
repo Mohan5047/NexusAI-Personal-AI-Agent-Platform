@@ -1,6 +1,7 @@
-"""NexusAI Phase 2 FastAPI application entrypoint."""
+"""NexusAI Phase 3 FastAPI application entrypoint."""
 
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,7 +11,7 @@ from app import models  # noqa: F401 — ensure ORM metadata is registered
 from app.core.config import get_settings
 from app.database.base import Base
 from app.database.connection import engine
-from app.routers import activities, auth, conversations, memories, messages, tasks, users
+from app.routers import activities, agent, auth, conversations, memories, messages, tasks, users
 
 settings = get_settings()
 
@@ -24,23 +25,25 @@ async def lifespan(_app: FastAPI):
 
 
 OPENAPI_TAGS = [
+    {"name": "AI Agent", "description": "LangGraph AI chat, tool calling, approvals, and execution history."},
     {"name": "Authentication", "description": "User registration, Argon2/JWT login, logout, and session checks."},
     {"name": "Users", "description": "Authenticated user profile read and update endpoints."},
     {"name": "Tasks", "description": "User-isolated task CRUD, status transitions, filtering, and search."},
     {"name": "Conversations", "description": "User-isolated AI chat threads with rename and cascade delete."},
-    {"name": "Messages", "description": "Persistent user and simulated assistant messages inside conversations."},
+    {"name": "Messages", "description": "Persistent conversation message history."},
     {"name": "Memories", "description": "User-isolated memory bank CRUD with category and search filtering."},
     {"name": "Activities", "description": "Chronological audit trail of user actions."},
-    {"name": "Health", "description": "Service and database readiness checks."},
+    {"name": "Health", "description": "Service, database, and AI configuration readiness checks."},
 ]
 
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
     description=(
-        "Production-structured FastAPI backend for NexusAI — Personal AI Agent Platform. "
+        "FastAPI backend for NexusAI — Personal AI Agent Platform (Phase 3). "
         "Provides Argon2id + JWT authentication, PostgreSQL/SQLAlchemy persistence, "
-        "Alembic migrations, and user-isolated REST APIs. AI responses remain simulated until Phase 3."
+        "Alembic migrations, LangGraph agent workflows, tool calling, memory retrieval, "
+        "human approval enforcement, and execution history tracking."
     ),
     openapi_tags=OPENAPI_TAGS,
     debug=settings.debug,
@@ -56,7 +59,7 @@ app.add_middleware(
 )
 
 
-def _health_response() -> dict[str, str]:
+def _health_response() -> dict[str, Any]:
     db_status = "ok"
     try:
         with engine.connect() as conn:
@@ -70,22 +73,26 @@ def _health_response() -> dict[str, str]:
         "environment": settings.environment,
         "database": "sqlite" if settings.database_url.startswith("sqlite") else "postgresql",
         "database_status": db_status,
-        "ai_mode": "simulated",
+        "ai_mode": "live" if settings.ai_configured else "unconfigured",
+        "ai_provider": settings.effective_ai_provider if settings.ai_configured else "none",
+        "ai_model": settings.effective_ai_model or None,
+        "search_configured": settings.search_configured,
     }
 
 
 @app.get("/health", tags=["Health"], summary="Root health check")
-def health_root() -> dict[str, str]:
+def health_root():
     return _health_response()
 
 
 @app.get(f"{settings.api_v1_prefix}/health", tags=["Health"], summary="API v1 health check")
-def health_v1() -> dict[str, str]:
+def health_v1():
     return _health_response()
 
 
 # Mount all v1 routers
 api_prefix = settings.api_v1_prefix
+app.include_router(agent.router, prefix=api_prefix)
 app.include_router(auth.router, prefix=api_prefix)
 app.include_router(users.router, prefix=api_prefix)
 app.include_router(tasks.router, prefix=api_prefix)
