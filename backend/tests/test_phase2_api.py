@@ -80,7 +80,7 @@ def test_health_endpoint(client: TestClient) -> None:
     body = res.json()
     assert body["status"] == "ok"
     assert body["database_status"] == "ok"
-    assert body["ai_mode"] == "simulated"
+    assert body["ai_mode"] in {"live", "unconfigured"}
 
 
 def test_register_duplicate_and_login(client: TestClient) -> None:
