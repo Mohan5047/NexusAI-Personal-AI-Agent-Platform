@@ -34,4 +34,10 @@ export { conversationService } from './conversationService';
 export { memoryService } from './memoryService';
 export { researchService } from './researchService';
 export { storageService } from './storageService';
+export {
+  systemService,
+  type BackgroundJobItem,
+  type IntegrationItem,
+  type SystemStatusResponse,
+} from './systemService';
 export { taskService, type TaskQueryParams } from './taskService';
