@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "NexusAI API"
-    app_version: str = "0.3.0"
+    app_version: str = "0.4.0"
     environment: str = "development"
     debug: bool = False
     api_v1_prefix: str = "/api/v1"
@@ -45,7 +45,22 @@ class Settings(BaseSettings):
     ai_max_retries: int = 2
     ai_max_tool_calls: int = 6
     ai_max_graph_iterations: int = 8
+    ai_max_delegation_depth: int = 2
     ai_memory_token_budget: int = 800
+    approval_expire_minutes: int = 60
+
+    # Redis & Celery background job queue (optional in single-process local dev)
+    redis_url: str = ""
+    celery_broker_url: str = ""
+    celery_result_backend: str = ""
+
+    # Observability (Sentry DSN — optional)
+    sentry_dsn: str = ""
+
+    # External OAuth integrations (server-side ONLY — never expose client secrets to frontend)
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = "http://localhost:8000/api/v1/integrations/google-calendar/callback"
 
     # Optional external web search provider for Research Agent (e.g. "tavily")
     search_provider: str = ""
@@ -76,6 +91,22 @@ class Settings(BaseSettings):
     @property
     def search_configured(self) -> bool:
         return bool(self.search_provider.strip() and self.search_api_key.strip())
+
+    @property
+    def redis_configured(self) -> bool:
+        return bool(self.redis_url.strip())
+
+    @property
+    def effective_celery_broker(self) -> str:
+        return (self.celery_broker_url or self.redis_url).strip()
+
+    @property
+    def effective_celery_backend(self) -> str:
+        return (self.celery_result_backend or self.redis_url).strip()
+
+    @property
+    def google_calendar_configured(self) -> bool:
+        return bool(self.google_client_id.strip() and self.google_client_secret.strip())
 
     @property
     def cors_origin_list(self) -> list[str]:
