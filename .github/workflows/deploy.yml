@@ -1,0 +1,23 @@
+name: NexusAI Production Deploy
+
+on:
+  workflow_run:
+    workflows: ["NexusAI CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy-gate:
+    name: Verify CI & Trigger Deployments
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    steps:
+      - name: Trigger Render backend deploy hook (if configured)
+        if: ${{ secrets.RENDER_DEPLOY_HOOK_URL != '' }}
+        run: curl -fsSL -X POST "${{ secrets.RENDER_DEPLOY_HOOK_URL }}"
+      - name: Trigger Render worker deploy hook (if configured)
+        if: ${{ secrets.RENDER_WORKER_DEPLOY_HOOK_URL != '' }}
+        run: curl -fsSL -X POST "${{ secrets.RENDER_WORKER_DEPLOY_HOOK_URL }}"
+      - name: Note on Vercel frontend deployment
+        run: echo "Vercel deploys automatically via Git integration when main passes required CI checks."
