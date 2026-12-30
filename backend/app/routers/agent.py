@@ -1,6 +1,10 @@
 """Protected Phase 3 AI Agent router: chat, executions, registry, and approvals."""
 
+import json
+from collections.abc import Iterator
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.agent.registry import list_agent_definitions
@@ -20,7 +24,7 @@ from app.schemas.agent import (
     ApprovalDecisionRequest,
     ApprovalOut,
 )
-from app.services.ai_service import resolve_approval, run_agent_chat
+from app.services.ai_service import cancel_execution, resolve_approval, run_agent_chat
 
 router = APIRouter(prefix="/agent", tags=["AI Agent"])
 
@@ -148,6 +152,68 @@ def get_execution(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Execution record not found."
         )
+    return _serialize_execution(row)
+
+
+@router.post(
+    "/chat/stream",
+    summary="Stream real-time LangGraph execution events via Server-Sent Events (SSE)",
+    dependencies=[Depends(enforce_agent_rate_limit)],
+)
+def agent_chat_stream(
+    payload: AgentChatRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """Emit structured SSE lifecycle events from real backend execution (never exposes prompts/keys)."""
+    def _event_stream() -> Iterator[str]:
+        def _sse(event_name: str, data: dict) -> str:
+            return f"event: {event_name}\ndata: {json.dumps(data, default=str)}\n\n"
+
+        yield _sse("status", {"step": "Starting agent workflow", "status": "running"})
+        try:
+            result = run_agent_chat(
+                db,
+                user=current_user,
+                conversation_id=payload.conversation_id,
+                message_text=payload.message,
+                agent_id=payload.agent_id,
+            )
+            for step in result["timeline"]:
+                yield _sse("timeline", step)
+            if result["pending_approvals"]:
+                yield _sse("approval_required", {"approvals": result["pending_approvals"]})
+            yield _sse(
+                "complete",
+                {
+                    "execution_id": result["execution_id"],
+                    "conversation_id": result["conversation_id"],
+                    "conversation_title": result["conversation_title"],
+                    "agent_id": result["agent_id"],
+                    "message": result["message"],
+                    "execution_status": result["execution_status"],
+                    "actions": result["actions"],
+                    "tool_calls": result["tool_calls"],
+                    "token_usage": result["token_usage"],
+                },
+            )
+        except HTTPException as exc:
+            yield _sse("error", {"status_code": exc.status_code, "detail": exc.detail})
+
+    return StreamingResponse(_event_stream(), media_type="text/event-stream")
+
+
+@router.post(
+    "/executions/{execution_id}/cancel",
+    response_model=AgentExecutionOut,
+    summary="Cancel a running or awaiting-approval execution",
+)
+def cancel_agent_execution(
+    execution_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AgentExecutionOut:
+    row = cancel_execution(db, user=current_user, execution_id=execution_id)
     return _serialize_execution(row)
 
 

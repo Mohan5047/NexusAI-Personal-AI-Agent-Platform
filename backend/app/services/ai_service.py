@@ -7,6 +7,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.agent.graph import build_agent_graph
+from app.agent.orchestrator import select_agent_for_request
 from app.agent.registry import get_agent_definition
 from app.agent.tools import execute_approved_action
 from app.agent.tools.context import ToolRuntimeContext
@@ -48,7 +49,12 @@ def run_agent_chat(
         )
 
     conv = get_user_conversation(db, user_id=user.id, conversation_id=conversation_id)
-    agent_def = get_agent_definition(agent_id or conv.agent_id)
+    decision = select_agent_for_request(
+        message_text,
+        requested_agent_id=agent_id,
+        max_depth=settings.ai_max_delegation_depth,
+    )
+    agent_def = decision.primary_agent
     conv.agent_id = agent_def.id
 
     trimmed = message_text.strip()
@@ -226,6 +232,26 @@ def resolve_approval(
             detail=f"Approval request has already been resolved ({approval.status}).",
         )
 
+    # Enforce approval expiration strictly server-side
+    if approval.expires_at is not None:
+        exp = approval.expires_at
+        now = utc_now()
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=now.tzinfo)
+        if now > exp:
+            approval.status = "expired"
+            approval.result_summary = "Approval request expired before confirmation."
+            approval.resolved_at = now
+            execution = db.get(AgentExecution, approval.execution_id)
+            if execution and execution.status == "awaiting_approval":
+                execution.status = "cancelled"
+                execution.completed_at = now
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="This approval request has expired. Please request the action again.",
+            )
+
     execution = db.get(AgentExecution, approval.execution_id)
 
     if decision == "reject":
@@ -279,3 +305,31 @@ def resolve_approval(
         status_code=status.HTTP_400_BAD_REQUEST,
         detail="Decision must be 'approve' or 'reject'.",
     )
+
+
+def cancel_execution(db: Session, *, user: User, execution_id: str) -> AgentExecution:
+    """Cancel a pending, running, or awaiting_approval execution belonging to the user."""
+    execution = (
+        db.query(AgentExecution)
+        .filter(AgentExecution.id == execution_id, AgentExecution.user_id == user.id)
+        .first()
+    )
+    if not execution:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Execution record not found."
+        )
+    if execution.status in {"completed", "failed", "cancelled"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Execution cannot be cancelled from status '{execution.status}'.",
+        )
+    now = utc_now()
+    execution.status = "cancelled"
+    execution.completed_at = now
+    db.query(PendingApproval).filter(
+        PendingApproval.execution_id == execution.id,
+        PendingApproval.status == "pending",
+    ).update({"status": "rejected", "resolved_at": now, "result_summary": "Parent execution cancelled."})
+    db.commit()
+    db.refresh(execution)
+    return execution

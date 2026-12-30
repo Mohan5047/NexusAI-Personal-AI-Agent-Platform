@@ -1,4 +1,4 @@
-"""NexusAI Phase 3 FastAPI application entrypoint."""
+"""NexusAI Phase 4 FastAPI application entrypoint."""
 
 from contextlib import asynccontextmanager
 from typing import Any
@@ -9,9 +9,22 @@ from sqlalchemy import text
 
 from app import models  # noqa: F401 — ensure ORM metadata is registered
 from app.core.config import get_settings
+from app.core.observability import SecurityAndTimingMiddleware, configure_observability
 from app.database.base import Base
 from app.database.connection import engine
-from app.routers import activities, agent, auth, conversations, memories, messages, tasks, users
+from app.routers import (
+    activities,
+    agent,
+    auth,
+    conversations,
+    integrations,
+    jobs,
+    memories,
+    messages,
+    system,
+    tasks,
+    users,
+)
 
 settings = get_settings()
 
@@ -25,13 +38,16 @@ async def lifespan(_app: FastAPI):
 
 
 OPENAPI_TAGS = [
-    {"name": "AI Agent", "description": "LangGraph AI chat, tool calling, approvals, and execution history."},
+    {"name": "AI Agent", "description": "Multi-agent orchestration, LangGraph chat, SSE streaming, approvals, and execution history."},
+    {"name": "Background Jobs", "description": "Persistent Celery/Redis background job tracking and cancellation."},
+    {"name": "Integrations", "description": "Modular external integrations catalog and Google Calendar OAuth scaffolding."},
+    {"name": "System", "description": "Operational health and infrastructure readiness checks."},
     {"name": "Authentication", "description": "User registration, Argon2/JWT login, logout, and session checks."},
     {"name": "Users", "description": "Authenticated user profile read and update endpoints."},
     {"name": "Tasks", "description": "User-isolated task CRUD, status transitions, filtering, and search."},
     {"name": "Conversations", "description": "User-isolated AI chat threads with rename and cascade delete."},
     {"name": "Messages", "description": "Persistent conversation message history."},
-    {"name": "Memories", "description": "User-isolated memory bank CRUD with category and search filtering."},
+    {"name": "Memories", "description": "User-isolated memory bank CRUD with category, expiration, and search filtering."},
     {"name": "Activities", "description": "Chronological audit trail of user actions."},
     {"name": "Health", "description": "Service, database, and AI configuration readiness checks."},
 ]
@@ -40,16 +56,18 @@ app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
     description=(
-        "FastAPI backend for NexusAI — Personal AI Agent Platform (Phase 3). "
-        "Provides Argon2id + JWT authentication, PostgreSQL/SQLAlchemy persistence, "
-        "Alembic migrations, LangGraph agent workflows, tool calling, memory retrieval, "
-        "human approval enforcement, and execution history tracking."
+        "Production-hardened FastAPI backend for NexusAI — Personal AI Agent Platform (Phase 4). "
+        "Includes multi-agent orchestration, real-time SSE streaming, background jobs, "
+        "human approval enforcement with expiration, structured logging, observability, "
+        "and external integration scaffolding."
     ),
     openapi_tags=OPENAPI_TAGS,
     debug=settings.debug,
     lifespan=lifespan,
 )
 
+configure_observability(app)
+app.add_middleware(SecurityAndTimingMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
@@ -93,6 +111,9 @@ def health_v1():
 # Mount all v1 routers
 api_prefix = settings.api_v1_prefix
 app.include_router(agent.router, prefix=api_prefix)
+app.include_router(jobs.router, prefix=api_prefix)
+app.include_router(integrations.router, prefix=api_prefix)
+app.include_router(system.router, prefix=api_prefix)
 app.include_router(auth.router, prefix=api_prefix)
 app.include_router(users.router, prefix=api_prefix)
 app.include_router(tasks.router, prefix=api_prefix)
