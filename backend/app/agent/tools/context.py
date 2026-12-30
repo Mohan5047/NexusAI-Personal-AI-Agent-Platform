@@ -1,9 +1,11 @@
 """Runtime context passed to every NexusAI agent tool (never exposes DB/user switching to LLM)."""
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.database.base import utc_now
 from app.models.approval import PendingApproval
 from app.models.user import User
@@ -45,6 +47,8 @@ class ToolRuntimeContext:
         reason: str,
     ) -> dict:
         """Persist a pending high-impact approval record enforced strictly server-side."""
+        settings = get_settings()
+        now = utc_now()
         approval = PendingApproval(
             id=generate_id("apr"),
             execution_id=self.execution_id,
@@ -57,7 +61,8 @@ class ToolRuntimeContext:
             details=details,
             reason=reason,
             status="pending",
-            created_at=utc_now(),
+            created_at=now,
+            expires_at=now + timedelta(minutes=settings.approval_expire_minutes),
         )
         self.db.add(approval)
         self.db.commit()

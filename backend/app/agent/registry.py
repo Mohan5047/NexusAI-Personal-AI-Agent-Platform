@@ -144,6 +144,35 @@ AGENT_REGISTRY: dict[str, AgentDefinition] = {
         ),
         icon_name="code",
     ),
+    "agent-productivity": AgentDefinition(
+        id="agent-productivity",
+        slug="productivity-agent",
+        name="Productivity Agent",
+        role="Focus Systems, Reviews & Routines",
+        description=(
+            "Decomposes ambitious goals into repeatable workflows, runs weekly reviews, "
+            "prioritizes competing commitments, and designs sustainable focus blocks."
+        ),
+        system_prompt=(
+            f"{SECURITY_SYSTEM_PREAMBLE}\n\n"
+            "Role: Productivity Agent for NexusAI.\n"
+            "Identify bottlenecks, build structured focus plans via create_structured_plan, "
+            "inspect tasks to prioritize high-impact work, and record reusable habits in memory "
+            "only when requested by the user."
+        ),
+        allowed_tools=(
+            "get_tasks",
+            "create_task",
+            "update_task",
+            "complete_task",
+            "create_structured_plan",
+            "search_memories",
+            "get_memories",
+            "add_memory",
+            "get_user_profile",
+        ),
+        icon_name="zap",
+    ),
 }
 
 

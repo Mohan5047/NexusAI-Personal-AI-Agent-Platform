@@ -2,9 +2,11 @@
 
 import re
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.ai_config import estimate_tokens
+from app.database.base import utc_now
 from app.models.memory import Memory
 
 STOP_WORDS = {
@@ -29,7 +31,14 @@ def retrieve_relevant_memories(
     token_budget: int = 800,
 ) -> list[Memory]:
     """Retrieve only the most relevant user memories within a strict token budget."""
-    q = db.query(Memory).filter(Memory.user_id == user_id)
+    now = utc_now()
+    q = (
+        db.query(Memory)
+        .filter(
+            Memory.user_id == user_id,
+            or_(Memory.expires_at.is_(None), Memory.expires_at > now),
+        )
+    )
     if category:
         q = q.filter(Memory.category == category)
     all_memories = q.order_by(Memory.updated_at.desc()).limit(60).all()
